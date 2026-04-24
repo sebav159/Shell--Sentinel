@@ -49,6 +49,11 @@ Los sistemas Windows acumulan archivos temporales y logs redundantes que degrada
 | **Soporte -WhatIf** | Modo simulación nativo via `SupportsShouldProcess` |
 | **Validación de privilegios** | El script se detiene si no tiene permisos de Administrador |
 
+### 🌟 Últimos Cambios (Rama Dev)
+
+- **Generación de Reportes HTML:** Creación de dashboard y reporte interactivo en formato HTML con *Dark Mode* para los resultados de la auditoría.
+- **Auditoría Extendida:** Monitorización y auto-recuperación de servicios, análisis de eventos críticos (Event Viewer) y *Threat Hunting* para puertos de red y conexiones TCP.
+
 ---
 
 ## 📦 Requisitos
@@ -65,8 +70,8 @@ Los sistemas Windows acumulan archivos temporales y logs redundantes que degrada
 ### 1. Clonar el repositorio
 
 ```powershell
-git clone https://github.com/Lucas18062025/Sentinel.git
-cd Sentinel
+git clone https://github.com/sebav159/Shell--Sentinel.git
+cd Shell--Sentinel
 ```
 
 ### 2. Habilitar ejecución de scripts (si es necesario)
@@ -171,20 +176,18 @@ sentinel.ps1
 - [x] **V6** — Auditoría de servicios con estado anómalo (Completado)
 - [x] **V6** — Integración con Event Viewer (errores críticos recientes) (Completado)
 - [x] **V7** — Módulo de detección de conexiones de red sospechosas (`Get-NetTCPConnection`) (Completado)
-- [ ] **V7** — Export de resumen en formato HTML para reportes
+- [x] **V7** — Export de resumen en formato HTML para reportes (Completado)
 - [ ] **V8** — Integración con Telegram Bot para alertas remotas
 
 ---
 
 ## 👤 Autor
 
-**Lucas Villagra**  
-Cybersecurity Analyst | Ethical Hacker | SOC Analyst (en formación)  
-📍 San Miguel de Tucumán, Argentina
+**Cristian Guevara**  
+Gestion de Servicios TI | ITIL® 4 | CCNA | Gestion de Proyectos TI  
 
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-lucas--villagra--cybersecurity-0A66C2?style=flat&logo=linkedin)](https://linkedin.com/in/lucas-villagra-cybersecurity)
-[![GitHub](https://img.shields.io/badge/GitHub-Lucas18062025-181717?style=flat&logo=github)](https://github.com/Lucas18062025)
-[![Portfolio](https://img.shields.io/badge/Portfolio-lucas18062025.github.io-00D4FF?style=flat&logo=githubpages)](https://lucas18062025.github.io/Portafolio/)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Cristian%20Guevara-0A66C2?style=flat&logo=linkedin)](https://www.linkedin.com/in/cristian-guevara-palacios-7849281b1/)
+[![GitHub](https://img.shields.io/badge/GitHub-sebav159-181717?style=flat&logo=github)](https://github.com/sebav159)
 
 ---
 
