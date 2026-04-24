@@ -4,6 +4,15 @@ Todas las versiones siguen el estándar [Semantic Versioning](https://semver.org
 
 ---
 
+## [6.0] — 2026-04-24 — "Vanguard"
+
+### Añadido
+- Motor de auditoría de servicios (detecta fallos, servicios atascados y estados anómalos). (Implementado por **Cristian Guevara**)
+- Integración automática de Auto-Recovery para servicios automáticos que caigan inesperadamente. (Implementado por **Cristian Guevara**)
+- Integración directa del script con Visor de Eventos (System Log) para búsqueda de errores SCM. (Implementado por **Cristian Guevara**)
+
+---
+
 ## [5.0] — 2026-03-27 — "Apex"
 
 ### Añadido

@@ -105,6 +105,7 @@ Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process
 | `-DetailedLog` | `switch` | `false` | Activa el registro individual de cada archivo eliminado |
 | `-Force` | `switch` | `false` | Suprime confirmaciones interactivas (modo automático / CI) |
 | `-WhatIf` | `switch` | `false` | Modo simulación: muestra acciones sin ejecutarlas |
+| `-AuditServices` | `switch` | `false` | Activa el análisis de servicios y EventLog (Incluye Auto-Recovery) |
 
 ---
 
@@ -166,8 +167,8 @@ sentinel.ps1
 
 ## 🗺️ Roadmap
 
-- [ ] **V6** — Auditoría de servicios con estado anómalo
-- [ ] **V6** — Integración con Event Viewer (errores críticos últimas 24hs)
+- [x] **V6** — Auditoría de servicios con estado anómalo (Completado)
+- [x] **V6** — Integración con Event Viewer (errores críticos recientes) (Completado)
 - [ ] **V7** — Módulo de detección de conexiones de red sospechosas (`Get-NetTCPConnection`)
 - [ ] **V7** — Export de resumen en formato HTML para reportes
 - [ ] **V8** — Integración con Telegram Bot para alertas remotas
