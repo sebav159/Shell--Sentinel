@@ -119,9 +119,7 @@ if ($AuditServices) {
 
     try {
         # 1. Analizar estado anomalo vs configuracion automatica
-        $AnomalyFound = $false
         Get-CimInstance Win32_Service | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and $_.Name -notin $ExcludeServices } | ForEach-Object {
-            $AnomalyFound = $true
             $Script:ServiceAnomalies++
             $Msg = "CONFLICTO: Servicio automatico detenido - $($_.Name) ($($_.DisplayName))"
             Write-SentinelLog $Msg "WARN"
@@ -141,7 +139,6 @@ if ($AuditServices) {
 
         # 2. Analizar bloqueos ("Pending")
         Get-Service -Exclude $ExcludeServices | Where-Object { $_.Status -match 'Pending' } | ForEach-Object {
-            $AnomalyFound = $true
             $Script:ServiceAnomalies++
             $Msg = "ANOMALIA: Servicio atascado en estado $($_.Status) - $($_.Name) ($($_.DisplayName))"
             Write-SentinelLog $Msg "ERROR"
@@ -156,7 +153,6 @@ if ($AuditServices) {
         if ($ScmErrors) {
             # Evitamos repetir errores del mismo servicio
             $ScmErrors | Select-Object -Unique Message | ForEach-Object {
-                $AnomalyFound = $true
                 $Script:ServiceAnomalies++
                 $EvtMsg = "EVENTLOG CRITICO: $($_.Message.Replace("`n", ' ').Replace("`r", ''))"
                 Write-SentinelLog "Registrado fallo de sistema en log (Ver detalle en log especifico)." "WARN"
@@ -164,7 +160,7 @@ if ($AuditServices) {
             }
         }
 
-        if (-not $AnomalyFound) {
+        if ($Script:ServiceAnomalies -eq 0) {
             $OkMsg = "Auditoria de servicios: Todo estable. 0 anomalias o conflictos detectados."
             Write-SentinelLog $OkMsg "SUCCESS"
             $OkMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
