@@ -6,32 +6,37 @@
     manejo de concurrencia de logs y auditoría de seguridad real.
 #>
 
-[CmdletBinding(SupportsShouldProcess, ConfirmImpact='Medium')]
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
 param(
     [int]$MinFileAgeMinutes = 15,
     [switch]$DetailedLog,
     [switch]$Force,
     [switch]$AuditServices,
     [switch]$AuditNetwork,
+    [switch]$ExportHtml,
+    [switch]$OpenReport,
     [string[]]$ExcludeServices = @('sppsvc', 'edgeupdate', 'WaaSMedicSvc')
 )
 
 # --- 1. Configuración de Entorno (Optimización Inicial) ---
-$Timestamp  = Get-Date -Format "yyyyMMdd_HHmmss"
-$LogDir     = Join-Path $env:SystemDrive "Logs\Sentinel"
-$LogFile    = Join-Path $LogDir "Sentinel_$Timestamp.log"
-$Targets    = @($env:TEMP, "C:\Windows\Temp")
+$Timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$LogDir = Join-Path $env:SystemDrive "Logs\Sentinel"
+$LogFile = Join-Path $LogDir "Sentinel_$Timestamp.log"
+$Targets = @($env:TEMP, "C:\Windows\Temp")
 
 # Exclusiones Optimizadas (Regex Unificado)
 $ExclusionRegex = '(\.log$|\.etl$|\.evtx$|\.dat$|\.tmp$|\.cache$|\.bak$|-lock-)'
 
-# Inicialización de Contadores
+# Inicialización de Contadores y Arrays HTML
 $Script:DeletedCount = 0
-$Script:LockedCount  = 0
+$Script:LockedCount = 0
 $Script:TotalAnalyzed = 0
 $Script:ServiceAnomalies = 0
 $Script:CriticalEvents = 0
 $Script:SuspiciousConnections = 0
+$Script:ReportServices = @()
+$Script:ReportEvents = @()
+$Script:ReportNetwork = @()
 $DiskBefore = (Get-PSDrive C).Free
 
 # Pre-validación del Directorio de Logs (Fuera de la función para ganar velocidad)
@@ -48,7 +53,7 @@ function Write-SentinelLog {
     $Time = Get-Date -Format "HH:mm:ss"
     $Entry = "[$Time] [$Level] $Message"
     
-    $Color = switch($Level){ "ERROR"{"Red"}; "WARN"{"Yellow"}; "SUCCESS"{"Green"}; Default{"Gray"} }
+    $Color = switch ($Level) { "ERROR" { "Red" }; "WARN" { "Yellow" }; "SUCCESS" { "Green" }; Default { "Gray" } }
     Write-Host $Entry -ForegroundColor $Color
 
     # Escritura directa sin validaciones redundantes de carpeta
@@ -62,8 +67,6 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 }
 
 Write-SentinelLog "SENTINEL V5 APEX - INICIANDO" "SUCCESS"
-
-if (-not $AuditNetwork) {
 
 # --- 4. Motor de Limpieza (Streaming de 2 Etapas) ---
 foreach ($Path in $Targets) {
@@ -93,7 +96,8 @@ foreach ($Path in $Targets) {
                         $Script:DeletedCount++
                         if ($DetailedLog) { Write-SentinelLog "OK: $($_.Name)" "INFO" }
                     }
-                } catch {
+                }
+                catch {
                     $Script:LockedCount++
                 }
             }
@@ -109,7 +113,8 @@ try {
         $Lvl = if ($_.Enabled) { "INFO" } else { "ERROR" }
         Write-SentinelLog "Firewall [$($_.Name)]: $Status" $Lvl
     }
-} catch { Write-SentinelLog "Error en auditoría de red" "WARN" }
+}
+catch { Write-SentinelLog "Error en auditoría de red" "WARN" }
 
 # --- 6. Auditoria de Servicios de Sistema ---
 if ($AuditServices) {
@@ -124,16 +129,19 @@ if ($AuditServices) {
             $Msg = "CONFLICTO: Servicio automatico detenido - $($_.Name) ($($_.DisplayName))"
             Write-SentinelLog $Msg "WARN"
             $Msg | Out-File $ServicesLogFile -Append -Encoding UTF8
-            
+        
             try {
                 Start-Service -Name $_.Name -ErrorAction Stop
                 $RecMsg = "  -> RECUPERADO: Servicio reiniciado exitosamente."
                 Write-SentinelLog $RecMsg "SUCCESS"
                 $RecMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
-            } catch {
+                $Script:ReportServices += [PSCustomObject]@{ Servicio = $_.Name; DisplayName = $_.DisplayName; Estado = $_.State; Problema = "Detenido siendo Auto"; Accion = "Recuperado" }
+            }
+            catch {
                 $ErrMsg = "  -> FALLO RECUPERACION: $($_.Exception.Message)"
                 Write-SentinelLog $ErrMsg "ERROR"
                 $ErrMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
+                $Script:ReportServices += [PSCustomObject]@{ Servicio = $_.Name; DisplayName = $_.DisplayName; Estado = $_.State; Problema = "Detenido siendo Auto"; Accion = "Fallo: $($_.Exception.Message)" }
             }
         }
 
@@ -143,63 +151,42 @@ if ($AuditServices) {
             $Msg = "ANOMALIA: Servicio atascado en estado $($_.Status) - $($_.Name) ($($_.DisplayName))"
             Write-SentinelLog $Msg "ERROR"
             $Msg | Out-File $ServicesLogFile -Append -Encoding UTF8
+            $Script:ReportServices += [PSCustomObject]@{ Servicio = $_.Name; DisplayName = $_.DisplayName; Estado = $_.Status; Problema = "Atascado en Pending"; Accion = "Requiere atención manual" }
         }
-
-        # 3. Analizar eventos recientes de fallos (EventLog)
-        # 3. Analizar eventos recientes de fallos (EventLog) integrado por defecto
-        Write-SentinelLog "Chequeando errores recientes de SCM en EventLog..." "INFO"
-        $TimeLimit = (Get-Date).AddHours(-4) # Reducido a 4 horas para mostrar conflictos muy recientes
-        $ScmErrors = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; Id=@(7000,7001,7002); StartTime=$TimeLimit} -ErrorAction SilentlyContinue
-        if ($ScmErrors) {
-            # Evitamos repetir errores del mismo servicio
-            $ScmErrors | Select-Object -Unique Message | ForEach-Object {
-                $Script:ServiceAnomalies++
-                $EvtMsg = "EVENTLOG CRITICO: $($_.Message.Replace("`n", ' ').Replace("`r", ''))"
-                Write-SentinelLog "Registrado fallo de sistema en log (Ver detalle en log especifico)." "WARN"
-                $EvtMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
-            }
-        }
-
-        if ($Script:ServiceAnomalies -eq 0) {
-            $OkMsg = "Auditoria de servicios: Todo estable. 0 anomalias o conflictos detectados."
-            Write-SentinelLog $OkMsg "SUCCESS"
-            $OkMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
-        } else {
-            Write-SentinelLog "Reporte de servicios completo exportado en log seguro." "WARN"
-        }
-    } catch {
+    }
+    catch {
         Write-SentinelLog "Error ejecutando Auditoria de Servicios: $($_.Exception.Message)" "ERROR"
     }
 }
 
-# --- 7. Auditoria Global Event Viewer ---
-Write-SentinelLog "Iniciando Escaner de Eventos Criticos (24hs)..." "INFO"
-$EventsLogFile = Join-Path $LogDir "EventViewerAudit_$Timestamp.log"
-"--- REPORTE EVENT VIEWER (CRITICOS Y ERRORES) $Timestamp ---" | Out-File $EventsLogFile -Encoding UTF8
+# --- 7. Auditoria de Eventos del Sistema ---
+# Verificando los logs críticos de Event Viewer
+Write-SentinelLog "Chequeando errores críticos en EventLog (Últimas 4h)..." "INFO"
+$EventsLogFile = Join-Path $LogDir "EventsAudit_$Timestamp.log"
+"--- EVENTOS CRITICOS DEL SISTEMA $Timestamp ---" | Out-File $EventsLogFile -Encoding UTF8
 
 try {
-    $TimeLimit = (Get-Date).AddHours(-24)
-    $EventsFound = Get-WinEvent -FilterHashtable @{LogName=@('System','Application'); Level=@(1,2); StartTime=$TimeLimit} -ErrorAction SilentlyContinue
-
-    if ($EventsFound) {
-        $Script:CriticalEvents = $EventsFound.Count
-        Write-SentinelLog "Se encontraron $($EventsFound.Count) eventos criticos/errores en logs (24h)." "WARN"
-        
-        $EventsFound | ForEach-Object {
-            $LogLine = "[$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] [FUENTE: $($_.ProviderName)] [NIVEL: $($_.LevelDisplayName)]`nMENSAJE: $($_.Message.Replace("`n", ' ').Replace("`r", ''))`n--------------------------------------------------"
-            $LogLine | Out-File $EventsLogFile -Append -Encoding UTF8
+    $TimeLimit = (Get-Date).AddHours(-4)
+    # Buscamos Errores Críticos y Errores (Niveles 1 y 2) en System y Application
+    $CriticalEvents = Get-WinEvent -FilterHashtable @{LogName = 'System', 'Application'; Level = 1, 2; StartTime = $TimeLimit } -ErrorAction SilentlyContinue
+    if ($CriticalEvents) {
+        $CriticalEvents | Select-Object -Unique Message -First 20 | ForEach-Object {
+            $Script:CriticalEvents++
+            $EvtMsg = "[$($_.TimeCreated.ToString('HH:mm:ss'))] [FUENTE: $($_.ProviderName)] EVENTLOG: $($_.Message.Replace("`n", ' ').Replace("`r", ''))"
+            $EvtMsg | Out-File $EventsLogFile -Append -Encoding UTF8
+            $Script:ReportEvents += [PSCustomObject]@{ Hora = $_.TimeCreated.ToString('HH:mm:ss'); Fuente = $_.ProviderName; Nivel = $_.LevelDisplayName; Mensaje = $_.Message -replace "`n|`r", " " }
         }
-        Write-SentinelLog "Eventos exportados al log especifico." "INFO"
-    } else {
-        $OkMsg = "Visor de Eventos limpio. 0 errores criticos en las ultimas 24hs."
+        Write-SentinelLog "Se encontraron $($Script:CriticalEvents) eventos críticos. Ver log detallado." "WARN"
+    }
+    else {
+        $OkMsg = "Visor de Eventos limpio. 0 errores críticos recientes."
         Write-SentinelLog $OkMsg "SUCCESS"
         $OkMsg | Out-File $EventsLogFile -Append -Encoding UTF8
     }
-} catch {
-    Write-SentinelLog "Error ejecutando Escaner de Eventos: $($_.Exception.Message)" "ERROR"
 }
-
-} # Fin del bloque base no-red
+catch {
+    Write-SentinelLog "Error ejecutando Escáner de Eventos: $($_.Exception.Message)" "ERROR"
+}
 
 # --- 8. Auditoria Inteligente de Red (TCP) ---
 if ($AuditNetwork) {
@@ -209,9 +196,9 @@ if ($AuditNetwork) {
 
     try {
         $SuspiciousPorts = @(1337, 31337, 4444, 4445, 666, 21, 23, 6667)
-        $Connections = @(Get-NetTCPConnection -State Established,Listen -ErrorAction SilentlyContinue | Where-Object {
-            $_.LocalPort -in $SuspiciousPorts -or $_.RemotePort -in $SuspiciousPorts
-        })
+        $Connections = @(Get-NetTCPConnection -State Established, Listen -ErrorAction SilentlyContinue | Where-Object {
+                $_.LocalPort -in $SuspiciousPorts -or $_.RemotePort -in $SuspiciousPorts
+            })
 
         if ($Connections.Count -gt 0) {
             $Script:SuspiciousConnections = $Connections.Count
@@ -223,45 +210,137 @@ if ($AuditNetwork) {
                     if ($_.OwningProcess -ne 0) {
                         $ProcName = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName
                     }
-                } catch {}
+                }
+                catch {}
 
-                $LogLine = "[ESTADO: $($_.State)] [PROCESO: $ProcName (PID: $($_.OwningProcess))]`n  -> IP Local: $($_.LocalAddress):$($_.LocalPort)`n  -> IP Remota: $($_.RemoteAddress):$($_.RemotePort)`n--------------------------------------------------"
+                $LogLine = "[ESTADO: $($_.State)] [PROCESO: $ProcName (PID: $($_.OwningProcess))] IP Local: $($_.LocalAddress):$($_.LocalPort) -> IP Remota: $($_.RemoteAddress):$($_.RemotePort)"
                 $LogLine | Out-File $NetLogFile -Append -Encoding UTF8
+                
+                $Script:ReportNetwork += [PSCustomObject]@{ Estado = $_.State; Proceso = $ProcName; PID = $_.OwningProcess; IP_Local = "$($_.LocalAddress):$($_.LocalPort)"; IP_Remota = "$($_.RemoteAddress):$($_.RemotePort)" }
             }
             Write-SentinelLog "Evidencia de red exportada para analisis forense." "WARN"
-        } else {
+        }
+        else {
             $OkMsg = "Auditoria de Red limpia. 0 conexiones en puertos de riesgo."
             Write-SentinelLog $OkMsg "SUCCESS"
             $OkMsg | Out-File $NetLogFile -Append -Encoding UTF8
         }
-    } catch {
+    }
+    catch {
         Write-SentinelLog "Error ejecutando Auditoria de Red: $($_.Exception.Message)" "ERROR"
     }
 }
 
-# --- 9. Metricas y Resumen Final ---
+# --- 9. Exportación HTML ---
+function Export-SentinelHtmlReport {
+    $HtmlPath = Join-Path $LogDir "Sentinel_Report_$Timestamp.html"
+    
+    $CSS = @"
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #121212; color: #E0E0E0; margin: 0; padding: 20px; }
+        h1, h2, h3 { color: #FFFFFF; }
+        .header { border-bottom: 2px solid #00ADB5; padding-bottom: 10px; margin-bottom: 20px; }
+        .summary-container { display: flex; gap: 15px; margin-bottom: 30px; flex-wrap: wrap; }
+        .card { background-color: #1E1E1E; padding: 10px 15px; border-radius: 8px; border-left: 4px solid #393E46; flex: 1; min-width: 100px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); word-wrap: break-word; overflow: hidden; }
+        .card h3 { margin-top: 0; font-size: 12px; color: #AAAAAA; text-transform: uppercase; word-wrap: break-word; hyphens: auto; }
+        .card .value { font-size: 20px; font-weight: bold; color: #00ADB5; word-wrap: break-word; }
+        .card.success { border-left-color: #00C851; }
+        .card.warning { border-left-color: #ffbb33; }
+        .card.danger { border-left-color: #ff4444; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; margin-bottom: 30px; background-color: #1E1E1E; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid #333; word-wrap: break-word; overflow-wrap: break-word; max-width: 250px; white-space: normal; }
+        th { background-color: #2D2D2D; color: #00ADB5; text-transform: uppercase; font-size: 13px; }
+        tr:hover { background-color: #252525; }
+        .no-data { padding: 20px; text-align: center; color: #00C851; font-style: italic; background-color: #1E1E1E; border-radius: 8px; }
+    </style>
+"@
+
+    $ServicesTable = if ($Script:ReportServices.Count -gt 0) { $Script:ReportServices | ConvertTo-Html -Fragment } else { "<div class='no-data'>&#9989; No se detectaron anomal&iacute;as en los servicios.</div>" }
+    $EventsTable = if ($Script:ReportEvents.Count -gt 0) { $Script:ReportEvents | ConvertTo-Html -Fragment } else { "<div class='no-data'>&#9989; No se detectaron eventos cr&iacute;ticos recientes.</div>" }
+    $NetworkTable = if ($Script:ReportNetwork.Count -gt 0) { $Script:ReportNetwork | ConvertTo-Html -Fragment } else { "<div class='no-data'>&#9989; No se detectaron conexiones de red sospechosas.</div>" }
+
+    $SvcsCardClass = if ($Script:ServiceAnomalies -gt 0) { "warning" } else { "success" }
+    $EvtsCardClass = if ($Script:CriticalEvents -gt 10) { "danger" } elseif ($Script:CriticalEvents -gt 0) { "warning" } else { "success" }
+    $NetCardClass = if ($Script:SuspiciousConnections -gt 0) { "danger" } else { "success" }
+
+    $Html = @"
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Reporte de Sentinel Apex - $($env:COMPUTERNAME)</title>
+    $CSS
+</head>
+<body>
+    <div class="header">
+        <h1>&#128302; Sentinel V5 "Apex" - Reporte de Auditor&iacute;a</h1>
+        <p><strong>Equipo:</strong> $($env:COMPUTERNAME) | <strong>Fecha:</strong> $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')</p>
+    </div>
+
+    <h2>Resumen Ejecutivo</h2>
+    <div class="summary-container">
+        <div class="card">
+            <h3>Archivos Analizados</h3>
+            <div class="value">$Script:TotalAnalyzed</div>
+        </div>
+        <div class="card">
+            <h3>Archivos Eliminados</h3>
+            <div class="value">$Script:DeletedCount</div>
+        </div>
+        <div class="card success">
+            <h3>Espacio Recuperado</h3>
+            <div class="value">$SavedMB MB</div>
+        </div>
+        <div class="card $SvcsCardClass">
+            <h3>Fallas de Servicios</h3>
+            <div class="value">$Script:ServiceAnomalies</div>
+        </div>
+        <div class="card $NetCardClass">
+            <h3>Conexiones de Riesgo</h3>
+            <div class="value">$Script:SuspiciousConnections</div>
+        </div>
+    </div>
+
+    <h2>Auditor&iacute;a de Servicios</h2>
+    $ServicesTable
+
+    <h2>Eventos Cr&iacute;ticos del Sistema (&Uacute;ltimas 4h)</h2>
+    $EventsTable
+
+    <h2>Auditor&iacute;a de Red (TCP)</h2>
+    $NetworkTable
+
+</body>
+</html>
+"@
+
+    $Html | Out-File $HtmlPath -Encoding UTF8
+    return $HtmlPath
+}
+
+
+# --- 10. Metricas y Resumen Final ---
 $DiskAfter = (Get-PSDrive C).Free
 $SavedMB = [Math]::Round(($DiskAfter - $DiskBefore) / 1MB, 2)
 if ($SavedMB -lt 0) { $SavedMB = 0 }
 
-Write-Host "`n" + ("="*50) -ForegroundColor Cyan
+Write-Host "`n" + ("=" * 50) -ForegroundColor Cyan
 Write-SentinelLog "RESUMEN EJECUTIVO" "SUCCESS"
-if (-not $AuditNetwork) {
-    Write-SentinelLog "Total Analizados:  $Script:TotalAnalyzed"
-    Write-SentinelLog "Total Eliminados:  $Script:DeletedCount"
-    Write-SentinelLog "Bloqueados/Uso:    $Script:LockedCount"
-    if ($AuditServices) {
-        Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
-    }
-    Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
+Write-SentinelLog "Total Analizados:  $Script:TotalAnalyzed"
+Write-SentinelLog "Total Eliminados:  $Script:DeletedCount"
+Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
+
+if ($AuditServices) {
+    Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
 }
+Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
+
 if ($AuditNetwork) {
     Write-SentinelLog "Alerta Red (TCP):  $Script:SuspiciousConnections"
 }
-if (-not $AuditNetwork) {
-    Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
-}
+
 Write-SentinelLog "Evidencia General: $LogFile"
+
 if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
     Write-SentinelLog "Log Auditoria Svcs: $ServicesLogFile"
 }
@@ -271,4 +350,13 @@ if ($Script:CriticalEvents -gt 0) {
 if ($AuditNetwork -and $Script:SuspiciousConnections -gt 0) {
     Write-SentinelLog "Log Auditoria Red:  $NetLogFile"
 }
-Write-Host ("="*50) -ForegroundColor Cyan
+
+if ($ExportHtml) {
+    $ReportPath = Export-SentinelHtmlReport
+    Write-SentinelLog "Reporte HTML Gen:  $ReportPath" "SUCCESS"
+    if ($OpenReport) {
+        Invoke-Item $ReportPath
+    }
+}
+
+Write-Host ("=" * 50) -ForegroundColor Cyan
