@@ -10,7 +10,9 @@
 param(
     [int]$MinFileAgeMinutes = 15,
     [switch]$DetailedLog,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$AuditServices,
+    [string[]]$ExcludeServices = @('sppsvc', 'edgeupdate', 'WaaSMedicSvc')
 )
 
 # --- 1. Configuración de Entorno (Optimización Inicial) ---
@@ -26,6 +28,7 @@ $ExclusionRegex = '(\.log$|\.etl$|\.evtx$|\.dat$|\.tmp$|\.cache$|\.bak$|-lock-)'
 $Script:DeletedCount = 0
 $Script:LockedCount  = 0
 $Script:TotalAnalyzed = 0
+$Script:ServiceAnomalies = 0
 $DiskBefore = (Get-PSDrive C).Free
 
 # Pre-validación del Directorio de Logs (Fuera de la función para ganar velocidad)
@@ -103,7 +106,72 @@ try {
     }
 } catch { Write-SentinelLog "Error en auditoría de red" "WARN" }
 
-# --- 6. Métricas y Resumen Final ---
+# --- 6. Auditoria de Servicios de Sistema ---
+if ($AuditServices) {
+    Write-SentinelLog "Iniciando Auditoria de Servicios..." "INFO"
+    $ServicesLogFile = Join-Path $LogDir "ServicesAudit_$Timestamp.log"
+    "--- DETALLE DE AUDITORIA DE SERVICIOS $Timestamp ---" | Out-File $ServicesLogFile -Encoding UTF8
+
+    try {
+        # 1. Analizar estado anomalo vs configuracion automatica
+        $AnomalyFound = $false
+        Get-CimInstance Win32_Service | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and $_.Name -notin $ExcludeServices } | ForEach-Object {
+            $AnomalyFound = $true
+            $Script:ServiceAnomalies++
+            $Msg = "CONFLICTO: Servicio automatico detenido - $($_.Name) ($($_.DisplayName))"
+            Write-SentinelLog $Msg "WARN"
+            $Msg | Out-File $ServicesLogFile -Append -Encoding UTF8
+            
+            try {
+                Start-Service -Name $_.Name -ErrorAction Stop
+                $RecMsg = "  -> RECUPERADO: Servicio reiniciado exitosamente."
+                Write-SentinelLog $RecMsg "SUCCESS"
+                $RecMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
+            } catch {
+                $ErrMsg = "  -> FALLO RECUPERACION: $($_.Exception.Message)"
+                Write-SentinelLog $ErrMsg "ERROR"
+                $ErrMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
+            }
+        }
+
+        # 2. Analizar bloqueos ("Pending")
+        Get-Service -Exclude $ExcludeServices | Where-Object { $_.Status -match 'Pending' } | ForEach-Object {
+            $AnomalyFound = $true
+            $Script:ServiceAnomalies++
+            $Msg = "ANOMALIA: Servicio atascado en estado $($_.Status) - $($_.Name) ($($_.DisplayName))"
+            Write-SentinelLog $Msg "ERROR"
+            $Msg | Out-File $ServicesLogFile -Append -Encoding UTF8
+        }
+
+        # 3. Analizar eventos recientes de fallos (EventLog)
+        # 3. Analizar eventos recientes de fallos (EventLog) integrado por defecto
+        Write-SentinelLog "Chequeando errores recientes de SCM en EventLog..." "INFO"
+        $TimeLimit = (Get-Date).AddHours(-4) # Reducido a 4 horas para mostrar conflictos muy recientes
+        $ScmErrors = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; Id=@(7000,7001,7002); StartTime=$TimeLimit} -ErrorAction SilentlyContinue
+        if ($ScmErrors) {
+            # Evitamos repetir errores del mismo servicio
+            $ScmErrors | Select-Object -Unique Message | ForEach-Object {
+                $AnomalyFound = $true
+                $Script:ServiceAnomalies++
+                $EvtMsg = "EVENTLOG CRITICO: $($_.Message.Replace("`n", ' ').Replace("`r", ''))"
+                Write-SentinelLog "Registrado fallo de sistema en log (Ver detalle en log especifico)." "WARN"
+                $EvtMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
+            }
+        }
+
+        if (-not $AnomalyFound) {
+            $OkMsg = "Auditoria de servicios: Todo estable. 0 anomalias o conflictos detectados."
+            Write-SentinelLog $OkMsg "SUCCESS"
+            $OkMsg | Out-File $ServicesLogFile -Append -Encoding UTF8
+        } else {
+            Write-SentinelLog "Reporte de servicios completo exportado en log seguro." "WARN"
+        }
+    } catch {
+        Write-SentinelLog "Error ejecutando Auditoria de Servicios: $($_.Exception.Message)" "ERROR"
+    }
+}
+
+# --- 7. Metricas y Resumen Final ---
 $DiskAfter = (Get-PSDrive C).Free
 $SavedMB = [Math]::Round(($DiskAfter - $DiskBefore) / 1MB, 2)
 if ($SavedMB -lt 0) { $SavedMB = 0 }
@@ -113,6 +181,12 @@ Write-SentinelLog "RESUMEN EJECUTIVO" "SUCCESS"
 Write-SentinelLog "Total Analizados:  $Script:TotalAnalyzed"
 Write-SentinelLog "Total Eliminados:  $Script:DeletedCount"
 Write-SentinelLog "Bloqueados/Uso:    $Script:LockedCount"
+if ($AuditServices) {
+    Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
+}
 Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
 Write-SentinelLog "Evidencia: $LogFile"
+if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
+    Write-SentinelLog "Log de Aud. Serv: $ServicesLogFile"
+}
 Write-Host ("="*50) -ForegroundColor Cyan
