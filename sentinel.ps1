@@ -12,6 +12,7 @@ param(
     [switch]$DetailedLog,
     [switch]$Force,
     [switch]$AuditServices,
+    [switch]$AuditNetwork,
     [string[]]$ExcludeServices = @('sppsvc', 'edgeupdate', 'WaaSMedicSvc')
 )
 
@@ -30,6 +31,7 @@ $Script:LockedCount  = 0
 $Script:TotalAnalyzed = 0
 $Script:ServiceAnomalies = 0
 $Script:CriticalEvents = 0
+$Script:SuspiciousConnections = 0
 $DiskBefore = (Get-PSDrive C).Free
 
 # Pre-validación del Directorio de Logs (Fuera de la función para ganar velocidad)
@@ -199,7 +201,45 @@ try {
     Write-SentinelLog "Error ejecutando Escaner de Eventos: $($_.Exception.Message)" "ERROR"
 }
 
-# --- 8. Metricas y Resumen Final ---
+# --- 8. Auditoria Inteligente de Red (TCP) ---
+if ($AuditNetwork) {
+    Write-SentinelLog "Iniciando Cazador de Conexiones Sospechosas (TCP)..." "INFO"
+    $NetLogFile = Join-Path $LogDir "NetworkAudit_$Timestamp.log"
+    "--- REPORTE DE CONEXIONES TCP SOSPECHOSAS $Timestamp ---" | Out-File $NetLogFile -Encoding UTF8
+
+    try {
+        $SuspiciousPorts = @(1337, 31337, 4444, 4445, 666, 21, 23, 6667)
+        $Connections = @(Get-NetTCPConnection -State Established,Listen -ErrorAction SilentlyContinue | Where-Object {
+            $_.LocalPort -in $SuspiciousPorts -or $_.RemotePort -in $SuspiciousPorts
+        })
+
+        if ($Connections.Count -gt 0) {
+            $Script:SuspiciousConnections = $Connections.Count
+            Write-SentinelLog "ALERTA: Se detectaron $($Connections.Count) conexiones en puertos de riesgo." "ERROR"
+            
+            $Connections | ForEach-Object {
+                $ProcName = "Desconocido"
+                try {
+                    if ($_.OwningProcess -ne 0) {
+                        $ProcName = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName
+                    }
+                } catch {}
+
+                $LogLine = "[ESTADO: $($_.State)] [PROCESO: $ProcName (PID: $($_.OwningProcess))]`n  -> IP Local: $($_.LocalAddress):$($_.LocalPort)`n  -> IP Remota: $($_.RemoteAddress):$($_.RemotePort)`n--------------------------------------------------"
+                $LogLine | Out-File $NetLogFile -Append -Encoding UTF8
+            }
+            Write-SentinelLog "Evidencia de red exportada para analisis forense." "WARN"
+        } else {
+            $OkMsg = "Auditoria de Red limpia. 0 conexiones en puertos de riesgo."
+            Write-SentinelLog $OkMsg "SUCCESS"
+            $OkMsg | Out-File $NetLogFile -Append -Encoding UTF8
+        }
+    } catch {
+        Write-SentinelLog "Error ejecutando Auditoria de Red: $($_.Exception.Message)" "ERROR"
+    }
+}
+
+# --- 9. Metricas y Resumen Final ---
 $DiskAfter = (Get-PSDrive C).Free
 $SavedMB = [Math]::Round(($DiskAfter - $DiskBefore) / 1MB, 2)
 if ($SavedMB -lt 0) { $SavedMB = 0 }
@@ -213,6 +253,9 @@ if ($AuditServices) {
     Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
 }
 Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
+if ($AuditNetwork) {
+    Write-SentinelLog "Alerta Red (TCP):  $Script:SuspiciousConnections"
+}
 Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
 Write-SentinelLog "Evidencia General: $LogFile"
 if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
@@ -220,5 +263,8 @@ if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
 }
 if ($Script:CriticalEvents -gt 0) {
     Write-SentinelLog "Log Auditoria Evts: $EventsLogFile"
+}
+if ($AuditNetwork -and $Script:SuspiciousConnections -gt 0) {
+    Write-SentinelLog "Log Auditoria Red:  $NetLogFile"
 }
 Write-Host ("="*50) -ForegroundColor Cyan
