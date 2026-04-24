@@ -4,6 +4,16 @@ Todas las versiones siguen el estándar [Semantic Versioning](https://semver.org
 
 ---
 
+## [7.0] — 2026-04-24 — "Threat Hunter"
+
+### Añadido
+- Módulo avanzado de cacería de amenazas de red (Threat Hunting) utilizando `Get-NetTCPConnection`. (Implementado por **Cristian Guevara**)
+- Matriz predictiva de puertos maliciosos (1337, 4444, 4445, 666, etc.) para aislar troyanos y reverse shells. (Implementado por **Cristian Guevara**)
+- Mapeo automático del PID y Nombre del proceso residente detrás de cada conexión irregular. (Implementado por **Cristian Guevara**)
+- Generación de evidencia de la red de manera limpia e independiente en `NetworkAudit.log`. (Implementado por **Cristian Guevara**)
+
+---
+
 ## [6.0] — 2026-04-24 — "Vanguard"
 
 ### Añadido
