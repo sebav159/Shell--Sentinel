@@ -29,6 +29,7 @@ $Script:DeletedCount = 0
 $Script:LockedCount  = 0
 $Script:TotalAnalyzed = 0
 $Script:ServiceAnomalies = 0
+$Script:CriticalEvents = 0
 $DiskBefore = (Get-PSDrive C).Free
 
 # Pre-validación del Directorio de Logs (Fuera de la función para ganar velocidad)
@@ -171,7 +172,34 @@ if ($AuditServices) {
     }
 }
 
-# --- 7. Metricas y Resumen Final ---
+# --- 7. Auditoria Global Event Viewer ---
+Write-SentinelLog "Iniciando Escaner de Eventos Criticos (24hs)..." "INFO"
+$EventsLogFile = Join-Path $LogDir "EventViewerAudit_$Timestamp.log"
+"--- REPORTE EVENT VIEWER (CRITICOS Y ERRORES) $Timestamp ---" | Out-File $EventsLogFile -Encoding UTF8
+
+try {
+    $TimeLimit = (Get-Date).AddHours(-24)
+    $EventsFound = Get-WinEvent -FilterHashtable @{LogName=@('System','Application'); Level=@(1,2); StartTime=$TimeLimit} -ErrorAction SilentlyContinue
+
+    if ($EventsFound) {
+        $Script:CriticalEvents = $EventsFound.Count
+        Write-SentinelLog "Se encontraron $($EventsFound.Count) eventos criticos/errores en logs (24h)." "WARN"
+        
+        $EventsFound | ForEach-Object {
+            $LogLine = "[$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] [FUENTE: $($_.ProviderName)] [NIVEL: $($_.LevelDisplayName)]`nMENSAJE: $($_.Message.Replace("`n", ' ').Replace("`r", ''))`n--------------------------------------------------"
+            $LogLine | Out-File $EventsLogFile -Append -Encoding UTF8
+        }
+        Write-SentinelLog "Eventos exportados al log especifico." "INFO"
+    } else {
+        $OkMsg = "Visor de Eventos limpio. 0 errores criticos en las ultimas 24hs."
+        Write-SentinelLog $OkMsg "SUCCESS"
+        $OkMsg | Out-File $EventsLogFile -Append -Encoding UTF8
+    }
+} catch {
+    Write-SentinelLog "Error ejecutando Escaner de Eventos: $($_.Exception.Message)" "ERROR"
+}
+
+# --- 8. Metricas y Resumen Final ---
 $DiskAfter = (Get-PSDrive C).Free
 $SavedMB = [Math]::Round(($DiskAfter - $DiskBefore) / 1MB, 2)
 if ($SavedMB -lt 0) { $SavedMB = 0 }
@@ -184,9 +212,13 @@ Write-SentinelLog "Bloqueados/Uso:    $Script:LockedCount"
 if ($AuditServices) {
     Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
 }
+Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
 Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
-Write-SentinelLog "Evidencia: $LogFile"
+Write-SentinelLog "Evidencia General: $LogFile"
 if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
-    Write-SentinelLog "Log de Aud. Serv: $ServicesLogFile"
+    Write-SentinelLog "Log Auditoria Svcs: $ServicesLogFile"
+}
+if ($Script:CriticalEvents -gt 0) {
+    Write-SentinelLog "Log Auditoria Evts: $EventsLogFile"
 }
 Write-Host ("="*50) -ForegroundColor Cyan
