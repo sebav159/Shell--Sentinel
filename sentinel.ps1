@@ -63,6 +63,8 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 
 Write-SentinelLog "SENTINEL V5 APEX - INICIANDO" "SUCCESS"
 
+if (-not $AuditNetwork) {
+
 # --- 4. Motor de Limpieza (Streaming de 2 Etapas) ---
 foreach ($Path in $Targets) {
     if (Test-Path $Path) {
@@ -201,6 +203,8 @@ try {
     Write-SentinelLog "Error ejecutando Escaner de Eventos: $($_.Exception.Message)" "ERROR"
 }
 
+} # Fin del bloque base no-red
+
 # --- 8. Auditoria Inteligente de Red (TCP) ---
 if ($AuditNetwork) {
     Write-SentinelLog "Iniciando Cazador de Conexiones Sospechosas (TCP)..." "INFO"
@@ -246,17 +250,21 @@ if ($SavedMB -lt 0) { $SavedMB = 0 }
 
 Write-Host "`n" + ("="*50) -ForegroundColor Cyan
 Write-SentinelLog "RESUMEN EJECUTIVO" "SUCCESS"
-Write-SentinelLog "Total Analizados:  $Script:TotalAnalyzed"
-Write-SentinelLog "Total Eliminados:  $Script:DeletedCount"
-Write-SentinelLog "Bloqueados/Uso:    $Script:LockedCount"
-if ($AuditServices) {
-    Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
+if (-not $AuditNetwork) {
+    Write-SentinelLog "Total Analizados:  $Script:TotalAnalyzed"
+    Write-SentinelLog "Total Eliminados:  $Script:DeletedCount"
+    Write-SentinelLog "Bloqueados/Uso:    $Script:LockedCount"
+    if ($AuditServices) {
+        Write-SentinelLog "Anomalias (Svcs):  $Script:ServiceAnomalies"
+    }
+    Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
 }
-Write-SentinelLog "Eventos Criticos:  $Script:CriticalEvents"
 if ($AuditNetwork) {
     Write-SentinelLog "Alerta Red (TCP):  $Script:SuspiciousConnections"
 }
-Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
+if (-not $AuditNetwork) {
+    Write-SentinelLog "Espacio Recuperado: $SavedMB MB" "SUCCESS"
+}
 Write-SentinelLog "Evidencia General: $LogFile"
 if ($AuditServices -and $Script:ServiceAnomalies -gt 0) {
     Write-SentinelLog "Log Auditoria Svcs: $ServicesLogFile"
